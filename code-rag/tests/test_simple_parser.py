@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 from code_rag.simple_parser.db_load import load_chunks, load_refs
 from code_rag.simple_parser.embed_store import (
@@ -21,7 +25,15 @@ from code_rag.simple_parser.index_policy import (
     resolve_package,
     should_index,
 )
+from code_rag.simple_parser.langs import _grammar
+from code_rag.simple_parser.langs.base import FileContext
+from code_rag.simple_parser.langs.html import HtmlVisitor
+from code_rag.simple_parser.langs.javascript import JavaScriptVisitor
 from code_rag.simple_parser.langs.registry import visitor_for
+from code_rag.simple_parser.langs.rust import RustVisitor
+from code_rag.simple_parser.langs.tsx import TsxVisitor
+from code_rag.simple_parser.langs.typescript import TypeScriptVisitor
+from code_rag.simple_parser.langs.python_ref import runtime_mro
 from code_rag.simple_parser.models import (
     Chunk,
     CodeUnit,
@@ -29,7 +41,10 @@ from code_rag.simple_parser.models import (
     chunk_as_dict,
     chunk_from_dict,
 )
-from code_rag.simple_parser.walker import ingest_repo
+from code_rag.simple_parser.ruvector_store import RuVectorStore
+from code_rag.simple_parser.scripts import gen_embeding, load_db
+from code_rag.simple_parser.simple_doc import extract_doc
+from code_rag.simple_parser.walker import ingest_file, ingest_repo, walk_file, walk_repo
 
 
 def _unit(**overrides: object) -> CodeUnit:
@@ -136,13 +151,20 @@ def test_index_policy_and_file_context_helpers(tmp_path: Path) -> None:
     assert resolve_package(root, package_file, site) == "demo_pkg"
     assert module_name("pkg", "mod.py") == "pkg.mod"
     assert module_name(None, "__init__.py") == "module"
-    assert classify_namespace(tests_path, "pkg", root=root, site_packages=None) == "tests"
-    assert classify_namespace(root / "docs" / "guide.py", None, root=root, site_packages=None) == "docs"
-    assert classify_namespace(package_file, "demo_pkg", root=root, site_packages=site) == "pip"
+    assert classify_namespace(Path("/repo/pkg/tests/test_mod.py"), "pkg", root=root, site_packages=None) == "tests"
+    assert classify_namespace(Path("/repo/pkg/docs/guide.py"), None, root=root, site_packages=None) == "docs"
+    pure_site = Path("/venv/lib/python3.12/site-packages")
+    pure_package_file = pure_site / "demo_pkg" / "__init__.py"
+    assert classify_namespace(pure_package_file, "demo_pkg", root=Path("/repo/pkg"), site_packages=pure_site) == "pip"
+    assert classify_namespace(Path("/repo/pkg/mod.py"), None, root=Path("/repo/pkg"), site_packages=None) == "code"
 
     assert should_index(module_path, root=root, site_packages=None, only_packages={"pkg"})
     assert not should_index(root / "dist" / "generated.py", root=root, site_packages=None, only_packages=None)
     assert not should_index(package_file, root=root, site_packages=site, only_packages={"other"})
+    assert not should_index(root / "README.md", root=root, site_packages=None, only_packages=None)
+    assert not should_index(root / "mod.pyc", root=root, site_packages=None, only_packages=None)
+    assert not should_index(root / "lib64" / "mod.py", root=root, site_packages=None, only_packages=None)
+    assert not should_index(site / "pip" / "__init__.py", root=root, site_packages=site, only_packages=None)
     assert visitor_for(module_path) is not None
     assert visitor_for(root / "README.md") is None
 
@@ -151,7 +173,17 @@ def test_ingest_repo_parses_supported_languages(tmp_path: Path) -> None:
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (tmp_path / "pkg" / "mod.py").write_text(
-        'class Service:\n'
+        'def decorator(fn):\n'
+        '    return fn\n'
+        '@decorator\n'
+        'class Decorated:\n'
+        '    pass\n'
+        'class Meta(type):\n'
+        '    pass\n'
+        'class Base:\n'
+        '    pass\n'
+        'class Service(Base, metaclass=Meta):\n'
+        '    @decorator\n'
         '    def run(self):\n'
         '        """Run service."""\n'
         '        print(helper())\n'
@@ -160,7 +192,7 @@ def test_ingest_repo_parses_supported_languages(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (tmp_path / "app.js").write_text(
-        "function boot() { console.log(render()); }\nconst render = () => boot();\n",
+        "class App { start() { console.log(render()); } }\nfunction boot() { console.log(render()); }\nconst render = () => boot();\n",
         encoding="utf-8",
     )
     (tmp_path / "app.ts").write_text(
@@ -172,7 +204,7 @@ def test_ingest_repo_parses_supported_languages(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (tmp_path / "lib.rs").write_text(
-        "/// Start the app\nfn start() { helper(); }\nfn helper() {}\n",
+        "struct Service;\nimpl Service {\n/// Start the app\nfn start(&self) { helper(); }\n}\nfn helper() {}\n",
         encoding="utf-8",
     )
     (tmp_path / "index.html").write_text(
@@ -188,4 +220,129 @@ def test_ingest_repo_parses_supported_languages(tmp_path: Path) -> None:
     assert any(unit.qualified_name.endswith("Service.run") and "print" in unit.calls for unit in units)
     assert any(unit.language == "rust" and unit.doc == "Start the app" for unit in units)
     assert any(unit.language == "html" and unit.role in {"script", "markup"} for unit in units)
-    assert any(unit.path.startswith("index.html:inline:") for unit in units)
+    assert any(unit.symbol.startswith("script:inline:") for unit in units)
+    assert any(ref.refs["metaclass"] == "Meta" for result in results for ref in result.refs)
+    assert list(walk_repo(tmp_path))
+
+    py_path = tmp_path / "pkg" / "mod.py"
+    visitor = visitor_for(py_path)
+    assert visitor is not None
+    ctx = FileContext.build(py_path, tmp_path)
+    assert ingest_file(py_path, visitor, ctx).units
+    assert walk_file(py_path, visitor, ctx)
+
+
+def test_ruvector_store_builds_upsert_and_edge_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_conn = MagicMock()
+    fake_context = MagicMock()
+    fake_context.__enter__.return_value = fake_conn
+    fake_engine = MagicMock()
+    fake_engine.begin.return_value = fake_context
+    monkeypatch.setattr(
+        "code_rag.simple_parser.ruvector_store.create_engine",
+        MagicMock(return_value=fake_engine),
+    )
+
+    store = RuVectorStore("postgresql://u:p@localhost/db", embed_model="model")
+    assert store.upsert_batch([], refs_by_id={}, job_id="job") == (0, 0)
+
+    chunk = Chunk.from_unit(_unit(calls=["pkg.other", ""]), search_text="search")
+    refs = UnitRefs(
+        unit_id=chunk.id,
+        qualified_name=chunk.qualified_name,
+        path=chunk.path,
+        language=chunk.language,
+        refs={"mro": "Base, Service, object"},
+    )
+
+    assert store.upsert_batch([chunk], refs_by_id={chunk.id: refs}, job_id="job") == (1, 1)
+    assert fake_conn.execute.call_count == 3
+    upsert_params = fake_conn.execute.call_args_list[1].args[1]
+    assert upsert_params["model"] == "model"
+    assert upsert_params["content_hash"] == chunk.content_hash
+    edge_params = fake_conn.execute.call_args_list[2].args[1]
+    assert edge_params == {
+        "caller_id": chunk.id,
+        "callee_qname": "pkg.other",
+        "callee_raw": "pkg.other",
+    }
+
+
+def test_cli_scripts_generate_and_load_jsonl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "mod.py").write_text("def fn():\n    return 1\n", encoding="utf-8")
+    out_dir = tmp_path / "dist"
+    monkeypatch.setattr(sys, "argv", ["gen-embedding", "--root", str(source), "-o", str(out_dir)])
+
+    gen_embeding.main()
+
+    assert (out_dir / "chunks.jsonl").is_file()
+    assert (out_dir / "refs.jsonl").is_file()
+    assert "chunks:" in capsys.readouterr().err
+
+    fake_store = MagicMock()
+    fake_store.upsert_batch.return_value = (1, 0)
+    monkeypatch.setattr(load_db, "RuVectorStore", MagicMock(return_value=fake_store))
+    monkeypatch.setattr(load_db.uuid, "uuid4", MagicMock(return_value=type("Uuid", (), {"hex": "abc123456789zzz"})()))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["load-db", "-i", str(out_dir), "--db-url", "postgresql://u:p@localhost/db"],
+    )
+
+    load_db.main()
+
+    fake_store.upsert_batch.assert_called_once()
+    assert "db: 1 units, 0 edges" in capsys.readouterr().err
+    assert load_db.resolve_input(out_dir) == (out_dir / "chunks.jsonl", out_dir / "refs.jsonl")
+    with pytest.raises(SystemExit, match="chunks.jsonl not found"):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["load-db", "-i", str(tmp_path / "missing"), "--db-url", "postgresql://u:p@localhost/db"],
+        )
+        load_db.main()
+
+
+def test_documentation_and_runtime_refs() -> None:
+    assert extract_doc("python", [], 0, "def bad(:\n    pass") == ""
+    assert extract_doc("rust", ["/// line 1", "#[allow(dead_code)]", "fn f() {}"], 2, "") == "line 1"
+    assert extract_doc("javascript", ["/**", " * block doc", " */", "function f() {}"], 3, "") == "block doc"
+    assert extract_doc("typescript", ["// line doc", "function f() {}"], 1, "") == "line doc"
+    assert extract_doc("html", [], 0, "") == ""
+
+    assert runtime_mro("builtins", "str") == {
+        "mro": "str, object",
+        "metaclass": "type",
+        "mro_source": "runtime",
+    }
+    assert runtime_mro("missing.module", "Nope") is None
+
+
+def test_grammar_loader_and_parser_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _grammar.make_parser("python", module_name="tree_sitter_python") is not None
+    with pytest.raises(ValueError, match="unknown language"):
+        _grammar.make_parser("unknown")
+
+    def fail_make_parser(_lang: str):
+        raise RuntimeError("force fallback")
+
+    import code_rag.simple_parser.langs.javascript as js_mod
+    import code_rag.simple_parser.langs.rust as rust_mod
+    import code_rag.simple_parser.langs.html as html_mod
+
+    monkeypatch.setattr(js_mod, "make_parser", fail_make_parser)
+    monkeypatch.setattr(rust_mod, "make_parser", fail_make_parser)
+    monkeypatch.setattr(html_mod, "make_parser", fail_make_parser)
+    monkeypatch.setattr(_grammar, "make_parser", fail_make_parser)
+
+    assert JavaScriptVisitor()._make_parser() is not None
+    assert RustVisitor()._make_parser() is not None
+    assert HtmlVisitor()._make_parser() is not None
+    assert TypeScriptVisitor()._make_parser() is not None
+    assert TsxVisitor()._make_parser() is not None
