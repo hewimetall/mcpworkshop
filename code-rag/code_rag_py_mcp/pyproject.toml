@@ -4,17 +4,18 @@ version = "0.1.0"
 description = "Python Code RAG MCP server (FastMCP + SQLAlchemy + Alembic)"
 requires-python = ">=3.12"
 dependencies = [
-    "alembic>=1.14",
-    "fastmcp>=2.0",
+    "alembic>=1.18.5",
+    "fastmcp>=3.4.4",
     "psycopg2-binary>=2.9.12",
-    "psycopg[binary]>=3.2",
-    "python-dotenv>=1.0",
-    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.3.4",
+    "python-dotenv>=1.2.2",
+    "sqlalchemy>=2.0.51",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0",
+    "pytest>=9.1.1",
+    "pytest-cov>=7.0.0",
 ]
 
 [project.scripts]

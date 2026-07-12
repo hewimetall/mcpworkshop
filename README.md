@@ -36,6 +36,20 @@ Docker: [`infra/agent-lsp/compose.yml`](infra/agent-lsp/compose.yml)
 2. **Загрузка в БД** — `load-db` пишет данные в RuVector PostgreSQL
 3. **MCP-сервер** — `code-rag-py-mcp` отдаёт поиск по загруженным чанкам
 
+## Требования для разработки
+
+- Python 3.12+
+- [uv](https://github.com/astral-sh/uv)
+- Docker Compose для локального RuVector/PostgreSQL и agent-lsp сценариев
+
+Проверить окружение:
+
+```bash
+python3 --version
+uv --version
+docker compose version
+```
+
 ### 1. Запустить MCP-сервер (uv)
 
 ```bash
@@ -58,7 +72,7 @@ uv run code-rag-py-mcp --transport http --host 0.0.0.0 --port 4444
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | HTTP bind (`0.0.0.0`, `4444`, `/mcp`) |
 | `CODE_RAG_NS` | Фильтр namespace по умолчанию (опционально) |
 
-### 3. Запустить через Docker Compose
+### 2. Запустить через Docker Compose
 
 Внешняя БД:
 
@@ -75,7 +89,7 @@ docker compose --profile local-db up --build
 docker compose --profile local-db run --rm migrate
 ```
 
-### 2. Подготовить данные
+### 3. Подготовить данные
 
 Из корня `code-rag/`:
 
@@ -91,10 +105,33 @@ export DATABASE_URL=postgresql://ruvector:ruvector@192.168.50.2:5432/ruvector_te
 uv run load-db -i ./dist --db-url "$DATABASE_URL"
 ```
 
-Подробнее: [`code-rag/simple_parser/README.md`](code-rag/simple_parser/README.md)
+Подробнее: [`code-rag/code_rag/simple_parser/README.md`](code-rag/code_rag/simple_parser/README.md)
 
+### 4. Тесты, coverage и audit
 
-### 4. Подключить к Cursor / OpenCode
+Для парсера:
+
+```bash
+cd code-rag
+uv sync --extra dev
+uv run pytest
+uv run pytest --cov=code_rag --cov-report=term-missing --cov-fail-under=93
+uv pip compile pyproject.toml --all-extras --upgrade -o /tmp/simple-parser-requirements.txt
+pip-audit -r /tmp/simple-parser-requirements.txt
+```
+
+Для MCP-сервера:
+
+```bash
+cd code-rag/code_rag_py_mcp
+uv sync --extra dev
+uv run pytest
+uv run pytest --cov=code_rag_py_mcp --cov-report=term-missing --cov-fail-under=93
+uv pip compile pyproject.toml --all-extras --upgrade -o /tmp/code-rag-py-mcp-requirements.txt
+pip-audit -r /tmp/code-rag-py-mcp-requirements.txt
+```
+
+### 5. Подключить к Cursor / OpenCode
 
 В `~/.cursor/mcp.json` (или аналог):
 
