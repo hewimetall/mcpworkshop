@@ -18,6 +18,35 @@ uv run alembic upgrade head
 uv run code-rag-py-mcp --transport http --host 0.0.0.0 --port 4444
 ```
 
+For development dependencies and tests:
+
+```bash
+uv sync --extra dev
+uv run pytest
+uv run pytest --cov=code_rag_py_mcp --cov-report=term-missing --cov-fail-under=93
+```
+
+Dependency audit:
+
+```bash
+uv pip compile pyproject.toml --all-extras --upgrade -o /tmp/code-rag-py-mcp-requirements.txt
+pip-audit -r /tmp/code-rag-py-mcp-requirements.txt
+```
+
+## Environment
+
+Copy [`.env.example`](.env.example) to `.env` for local runs.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `DATABASE_URL` | yes | - | PostgreSQL/RuVector connection string. Can also be passed with `--db-url`. |
+| `RUVECTOR_EMBED_MODEL` | no | `all-MiniLM-L6-v2` | Model passed to `ruvector_embed_as()`. |
+| `CODE_RAG_NS` | no | unset | Default namespace filter when an MCP tool call omits `namespace`. |
+| `MCP_TRANSPORT` | no | `stdio` | `stdio` or `http`; CLI `--transport` overrides it. |
+| `MCP_HOST` | no | `127.0.0.1` | HTTP bind host. |
+| `MCP_PORT` | no | `4444` | HTTP bind port. |
+| `MCP_PATH` | no | `/mcp` | HTTP MCP endpoint path. |
+
 ## MCP tools
 
 | Tool | Description |

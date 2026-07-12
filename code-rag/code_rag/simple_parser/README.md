@@ -18,8 +18,23 @@ Multi-language tree-sitter chunker и загрузчик в RuVector PostgreSQL 
 Из корня `code-rag/` (где лежит `pyproject.toml`):
 
 ```bash
-cd ../   # из simple_parser/ в code-rag/
+cd /path/to/mcpworkshop/code-rag
 uv sync
+```
+
+Для разработки и тестов:
+
+```bash
+uv sync --extra dev
+uv run pytest
+uv run pytest --cov=code_rag --cov-report=term-missing --cov-fail-under=93
+```
+
+Аудит зависимостей:
+
+```bash
+uv pip compile pyproject.toml --all-extras --upgrade -o /tmp/simple-parser-requirements.txt
+pip-audit -r /tmp/simple-parser-requirements.txt
 ```
 
 ## Запуск
@@ -28,15 +43,15 @@ uv sync
 
 ```bash
 # из code-rag/
-uv run gen-embedding --root ./simple_parser -o ./dist
+uv run gen-embedding --root ./code_rag/simple_parser -o ./dist
 uv run load-db -i ./dist --db-url "$DATABASE_URL"
 ```
 
 Из каталога `simple_parser/`:
 
 ```bash
-uv run --project .. gen-embedding --root . -o ./dist
-uv run --project .. load-db -i ./dist --db-url "$DATABASE_URL"
+uv run --project ../.. gen-embedding --root . -o ./dist
+uv run --project ../.. load-db -i ./dist --db-url "$DATABASE_URL"
 ```
 
 ### Как tool (`uv tool run`)
@@ -44,7 +59,7 @@ uv run --project .. load-db -i ./dist --db-url "$DATABASE_URL"
 ```bash
 cd /path/to/code-rag
 
-uv tool run --from . gen-embedding --root ./simple_parser -o ./dist
+uv tool run --from . gen-embedding --root ./code_rag/simple_parser -o ./dist
 uv tool run --from . load-db -i ./dist --db-url postgresql://user:pass@host:5432/db
 ```
 
@@ -80,10 +95,12 @@ uv run load-db -i <dist/|chunks.jsonl> --db-url <postgresql-url>
 | `-i`, `--input` | Папка с `chunks.jsonl` или путь к файлу (обязательный) |
 | `--db-url` | PostgreSQL `DATABASE_URL` (обязательный) |
 
-Переменные окружения (опционально):
+## Переменные окружения
 
-- `DATABASE_URL` — можно передать в shell и подставить в `--db-url`
-- `RUVECTOR_EMBED_MODEL` — модель для `ruvector_embed_as()` (по умолчанию `all-MiniLM-L6-v2`)
+| Переменная | Обязательная | Описание |
+|------------|--------------|----------|
+| `DATABASE_URL` | для `load-db` | Можно передать в shell и подставить в `--db-url`. |
+| `RUVECTOR_EMBED_MODEL` | нет | Модель для `ruvector_embed_as()` на стороне MCP/БД (по умолчанию `all-MiniLM-L6-v2`). |
 
 ## Выходные файлы
 
